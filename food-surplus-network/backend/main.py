@@ -1,4 +1,5 @@
-import asyncio, os, secrets
+import asyncio, json, os, secrets
+import urllib.parse, urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -57,7 +58,43 @@ def oid(value):
     return ObjectId(value) if ObjectId.is_valid(value) else fail(400, "Invalid id")
 
 def clean(doc):
-    return {k: str(v) if isinstance(v, ObjectId) else v for k, v in doc.items()}
+    out = {k: str(v) if isinstance(v, ObjectId) else v for k, v in doc.items()}
+    if doc.get("location"):
+        lng, lat = doc["location"]["coordinates"]
+        out["navigateUrl"] = f"https://www.google.com/maps/dir/?api=1&destination={lat},{lng}&travelmode=driving"
+    return out
+
+def ask(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "food-surplus-network/1.0"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+def lookup(query):
+    q = urllib.parse.quote(query)
+    try:  # OpenStreetMap Nominatim first
+        found = ask(f"https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q={q}")
+        if found:
+            return float(found[0]["lat"]), float(found[0]["lon"])
+    except Exception:
+        pass
+    try:  # backup service (also OpenStreetMap data)
+        found = ask(f"https://photon.komoot.io/api/?limit=1&q={q}")["features"]
+        if found:
+            lng, lat = found[0]["geometry"]["coordinates"]
+            return lat, lng
+    except Exception:
+        pass
+    return None
+
+async def find_place(address):
+    # full address first, then drop the first part each time (building names are often missing)
+    parts = [p.strip() for p in address.split(",") if p.strip()]
+    for i in range(max(len(parts) - 1, 1)):
+        place = await asyncio.to_thread(lookup, ", ".join(parts[i:]))
+        if place:
+            return place
+        await asyncio.sleep(1)
+    return None
 
 def auth(*roles):
     async def check(authorization: str = Header("")):
@@ -89,8 +126,8 @@ class NewListing(BaseModel):
     pickupAddress: str = Field(min_length=1)
     preparedAt: AwareDatetime
     expiresAt: AwareDatetime
-    lat: float = Field(ge=-90, le=90)
-    lng: float = Field(ge=-180, le=180)
+    lat: float | None = Field(None, ge=-90, le=90)  # no longer needed: found from the address
+    lng: float | None = Field(None, ge=-180, le=180)
 
 class Code(BaseModel):
     code: str
@@ -119,9 +156,13 @@ async def login(body: Login):
 async def create(body: NewListing, user=Depends(auth("donor"))):
     if body.expiresAt <= now():
         fail(400, "Expiry must be in the future")
+    place = await find_place(body.pickupAddress)
+    if not place:
+        fail(400, "Could not find that address. Add the area and city")
+    lat, lng = place
     item = body.model_dump(exclude={"lat", "lng"})
     item |= {"donorId": user["_id"], "status": "available",
-             "location": {"type": "Point", "coordinates": [body.lng, body.lat]}}
+             "location": {"type": "Point", "coordinates": [lng, lat]}}
     await db.listings.insert_one(item)
     await changed()
     return clean(item)
