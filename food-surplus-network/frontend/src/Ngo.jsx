@@ -4,11 +4,12 @@ import { api, fmt } from "./api.js";
 
 const HYDERABAD = [17.3616, 78.4747];
 
-// Opens Google Maps with driving directions to the pickup point (starting from the NGO's current location)
+// Opens Google Maps with driving directions to the pickup address
+// (Google reads the address text itself, which is more exact than the saved map point)
 function navigate(listing) {
-  const [lng, lat] = listing.location.coordinates;
+  const dest = encodeURIComponent(listing.pickupAddress);
   window.open(
-    `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`,
+    `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=driving`,
     "_blank", "noopener"
   );
 }
