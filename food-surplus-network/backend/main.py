@@ -167,6 +167,13 @@ async def create(body: NewListing, user=Depends(auth("donor"))):
     await changed()
     return clean(item)
 
+@app.get("/api/geocode")
+async def geocode(q: str, user=Depends(auth("donor"))):
+    place = await find_place(q)
+    if not place:
+        fail(404, "Address not found. Add the area and city")
+    return {"lat": place[0], "lng": place[1]}
+
 @app.get("/api/listings/nearby")
 async def nearby(lat: float, lng: float, km: float = 10, user=Depends(auth("ngo"))):
     query = {"status": "available", "expiresAt": {"$gt": now()}, "location": {"$near": {
