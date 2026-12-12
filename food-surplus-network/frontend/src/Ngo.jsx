@@ -4,6 +4,15 @@ import { api, fmt } from "./api.js";
 
 const HYDERABAD = [17.3616, 78.4747];
 
+// Opens Google Maps with driving directions to the pickup point (starting from the NGO's current location)
+function navigate(listing) {
+  const [lng, lat] = listing.location.coordinates;
+  window.open(
+    `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`,
+    "_blank", "noopener"
+  );
+}
+
 function MapView({ center, items, picked, onPick }) {
   const el = useRef(null);
   const map = useRef(null);
@@ -98,7 +107,10 @@ export default function Ngo({ live }) {
               <b>{l.title}</b>, {l.servings} servings
               <br /><small>{l.pickupAddress}. Best before {fmt(l.expiresAt)}</small>
             </p>
-            <button className="primary" onClick={() => claim(l._id)}>Claim food</button>
+            <div className="row">
+              <button className="primary" onClick={() => claim(l._id)}>Claim food</button>
+              <button className="ghost" onClick={() => navigate(l)}>Navigate</button>
+            </div>
           </div>
         ))}
       </section>
@@ -112,7 +124,12 @@ export default function Ngo({ live }) {
               <b>{l.title}</b>, {l.servings} servings <span className={`tag ${l.status}`}>{l.status}</span>
               <br /><small>{l.pickupAddress}</small>
             </p>
-            {l.status === "claimed" && <p className="pickup">Pickup code <b>{l.pickupCode}</b></p>}
+            {l.status === "claimed" && (
+              <div className="row">
+                <p className="pickup">Pickup code <b>{l.pickupCode}</b></p>
+                <button className="ghost" onClick={() => navigate(l)}>Navigate</button>
+              </div>
+            )}
           </div>
         ))}
       </section>
