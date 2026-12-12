@@ -7,7 +7,7 @@ const local = (d) =>
 const blank = () => ({
   title: "", servings: "", pickupAddress: "",
   preparedAt: local(new Date()), expiresAt: local(new Date(Date.now() + 3 * 3600e3)),
-  lat: "17.3616", lng: "78.4747", // default: Hyderabad. Use the button to take your real location.
+  lat: "", lng: "", // filled in automatically from the pickup address
 });
 
 export default function Donor({ live }) {
@@ -15,17 +15,37 @@ export default function Donor({ live }) {
   const [items, setItems] = useState([]);
   const [codes, setCodes] = useState({});
   const [msg, setMsg] = useState(null);
+  const [geo, setGeo] = useState(null);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
   const load = useCallback(() => api("/listings/mine").then(setItems).catch((e) => setMsg({ ok: false, text: e.message })), []);
   useEffect(() => { load(); }, [load, live]);
 
-  function useMyLocation() {
-    navigator.geolocation?.getCurrentPosition(
-      (p) => setForm((f) => ({ ...f, lat: p.coords.latitude.toFixed(5), lng: p.coords.longitude.toFixed(5) })),
-      () => setMsg({ ok: false, text: "Could not read your location. Enter latitude and longitude by hand." })
-    );
-  }
+  // Look up latitude and longitude about 1 second after the donor stops typing the address
+  useEffect(() => {
+    const text = form.pickupAddress.trim();
+    if (text.length < 6) {
+      setGeo(null);
+      setForm((f) => ({ ...f, lat: "", lng: "" }));
+      return;
+    }
+    setGeo({ ok: null, text: "Finding location..." });
+    let stale = false;
+    const timer = setTimeout(() => {
+      api(`/geocode?q=${encodeURIComponent(text)}`)
+        .then((p) => {
+          if (stale) return;
+          setForm((f) => ({ ...f, lat: p.lat.toFixed(5), lng: p.lng.toFixed(5) }));
+          setGeo({ ok: true, text: "Location found from the address." });
+        })
+        .catch((e) => {
+          if (stale) return;
+          setForm((f) => ({ ...f, lat: "", lng: "" }));
+          setGeo({ ok: false, text: e.message });
+        });
+    }, 1000);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [form.pickupAddress]);
 
   async function post(e) {
     e.preventDefault();
@@ -36,7 +56,6 @@ export default function Donor({ live }) {
         body: {
           title: form.title, servings: Number(form.servings), pickupAddress: form.pickupAddress,
           preparedAt: new Date(form.preparedAt).toISOString(), expiresAt: new Date(form.expiresAt).toISOString(),
-          lat: Number(form.lat), lng: Number(form.lng),
         },
       });
       setForm(blank());
@@ -62,12 +81,12 @@ export default function Donor({ live }) {
           <label>Food<input value={form.title} onChange={set("title")} required /></label>
           <label>Servings<input type="number" min="1" value={form.servings} onChange={set("servings")} required /></label>
           <label className="wide">Pickup address<input value={form.pickupAddress} onChange={set("pickupAddress")} required /></label>
+          {geo && <p className={geo.ok === false ? "msg err wide" : "hint wide"}>{geo.text}</p>}
           <label>Prepared at<input type="datetime-local" value={form.preparedAt} onChange={set("preparedAt")} required /></label>
           <label>Best before<input type="datetime-local" value={form.expiresAt} onChange={set("expiresAt")} required /></label>
-          <label>Latitude<input type="number" step="any" value={form.lat} onChange={set("lat")} required /></label>
-          <label>Longitude<input type="number" step="any" value={form.lng} onChange={set("lng")} required /></label>
+          <label>Latitude<input value={form.lat} readOnly placeholder="Filled from address" /></label>
+          <label>Longitude<input value={form.lng} readOnly placeholder="Filled from address" /></label>
           <div className="wide row">
-            <button type="button" className="ghost" onClick={useMyLocation}>Use my location</button>
             <button className="primary" type="submit">Post food</button>
           </div>
         </form>
