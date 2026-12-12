@@ -1,5 +1,4 @@
-import asyncio, json, os, secrets
-import urllib.parse, urllib.request
+import asyncio, os, secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -15,9 +14,10 @@ from pymongo import AsyncMongoClient, ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 load_dotenv()
+ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",")]
 SECRET = os.environ["JWT_SECRET"]
 db = AsyncMongoClient(os.environ["MONGO_URI"], tz_aware=True).get_default_database()
-sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*")
+sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins="*" if ORIGINS == ["*"] else ORIGINS)
 now = lambda: datetime.now(timezone.utc)
 
 async def changed():
@@ -40,7 +40,7 @@ async def lifespan(app):
     task.cancel()
 
 app = FastAPI(lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["*"], allow_headers=["*"])
 
 @app.exception_handler(HTTPException)
 async def http_error(request, exc):
@@ -57,35 +57,7 @@ def oid(value):
     return ObjectId(value) if ObjectId.is_valid(value) else fail(400, "Invalid id")
 
 def clean(doc):
-    out = {k: str(v) if isinstance(v, ObjectId) else v for k, v in doc.items()}
-    if doc.get("location"):
-        lng, lat = doc["location"]["coordinates"]
-        out["lat"], out["lng"] = lat, lng
-        out["navigateUrl"] = ("https://www.google.com/maps/dir/?api=1&destination="
-                              f"{lat},{lng}&travelmode=driving")
-    return out
-
-def lookup(query):
-    url = ("https://nominatim.openstreetmap.org/search?format=json&limit=1"
-           "&countrycodes=in&q=" + urllib.parse.quote(query))
-    req = urllib.request.Request(url, headers={"User-Agent": "food-surplus-network/1.0"})
-    with urllib.request.urlopen(req, timeout=10) as r:
-        found = json.load(r)
-    return (float(found[0]["lat"]), float(found[0]["lon"])) if found else None
-
-async def find_place(address):
-    # try the full address, then drop the first part each time
-    # (building names are often missing from the map data)
-    parts = [p.strip() for p in address.split(",") if p.strip()]
-    for i in range(max(len(parts) - 1, 1)):
-        try:
-            place = await asyncio.to_thread(lookup, ", ".join(parts[i:]))
-        except Exception:
-            return None
-        if place:
-            return place
-        await asyncio.sleep(1.1)  # the free service allows 1 request per second
-    return None
+    return {k: str(v) if isinstance(v, ObjectId) else v for k, v in doc.items()}
 
 def auth(*roles):
     async def check(authorization: str = Header("")):
@@ -117,8 +89,8 @@ class NewListing(BaseModel):
     pickupAddress: str = Field(min_length=1)
     preparedAt: AwareDatetime
     expiresAt: AwareDatetime
-    lat: float | None = Field(None, ge=-90, le=90)
-    lng: float | None = Field(None, ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
 
 class Code(BaseModel):
     code: str
@@ -138,6 +110,8 @@ async def login(body: Login):
     user = await db.users.find_one({"email": body.email.lower()})
     if not user or not bcrypt.checkpw(body.password.encode()[:72], user["passwordHash"].encode()):
         fail(401, "Wrong email or password")
+    if not user.get("isVerified"):
+        fail(403, "Waiting for admin approval")
     token = jwt.encode({"id": str(user["_id"]), "exp": now() + timedelta(days=1)}, SECRET, "HS256")
     return {"token": token, "name": user["name"], "role": user["role"]}
 
@@ -145,16 +119,9 @@ async def login(body: Login):
 async def create(body: NewListing, user=Depends(auth("donor"))):
     if body.expiresAt <= now():
         fail(400, "Expiry must be in the future")
-    place = await find_place(body.pickupAddress)
-    if place:
-        lat, lng = place
-    elif body.lat is not None and body.lng is not None:
-        lat, lng = body.lat, body.lng
-    else:
-        fail(400, "Pickup address not found. Add the area and city")
     item = body.model_dump(exclude={"lat", "lng"})
     item |= {"donorId": user["_id"], "status": "available",
-             "location": {"type": "Point", "coordinates": [lng, lat]}}
+             "location": {"type": "Point", "coordinates": [body.lng, body.lat]}}
     await db.listings.insert_one(item)
     await changed()
     return clean(item)
@@ -205,6 +172,10 @@ async def pending(user=Depends(auth("admin"))):
 async def verify(user_id: str, user=Depends(auth("admin"))):
     await db.users.update_one({"_id": oid(user_id)}, {"$set": {"isVerified": True}})
     return {"message": "Approved"}
+
+@app.get("/api/health")
+async def health():
+    return {"status": "ok"}
 
 @app.get("/api/stats")
 async def stats():
