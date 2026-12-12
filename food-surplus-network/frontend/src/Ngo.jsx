@@ -13,10 +13,12 @@ function navigate(listing) {
   );
 }
 
-function MapView({ center, items, picked, onPick }) {
+function MapView({ center, accuracy, items, picked, onPick, onMapClick }) {
   const el = useRef(null);
   const map = useRef(null);
   const layer = useRef(null);
+  const clickRef = useRef(onMapClick);
+  clickRef.current = onMapClick;
 
   useEffect(() => {
     map.current = L.map(el.current).setView(center, 12);
@@ -24,6 +26,8 @@ function MapView({ center, items, picked, onPick }) {
       attribution: "© OpenStreetMap contributors", maxZoom: 19,
     }).addTo(map.current);
     layer.current = L.layerGroup().addTo(map.current);
+    // clicking an empty spot on the map moves the NGO's location there
+    map.current.on("click", (e) => clickRef.current?.([e.latlng.lat, e.latlng.lng]));
     return () => map.current.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -32,24 +36,33 @@ function MapView({ center, items, picked, onPick }) {
 
   useEffect(() => {
     layer.current.clearLayers();
-    L.circleMarker(center, { radius: 8, color: "#14262b", fillColor: "#14262b", fillOpacity: 1 })
-      .bindTooltip("You are here").addTo(layer.current);
+    // circle showing how uncertain the device's reading is
+    if (accuracy) {
+      L.circle(center, {
+        radius: accuracy, color: "#14262b", weight: 1, fillOpacity: 0.08, interactive: false,
+      }).addTo(layer.current);
+    }
+    L.circleMarker(center, {
+      radius: 8, color: "#14262b", fillColor: "#14262b", fillOpacity: 1, bubblingMouseEvents: false,
+    }).bindTooltip("You are here").addTo(layer.current);
     items.forEach((i) => {
       const [lng, lat] = i.location.coordinates;
       L.circleMarker([lat, lng], {
         radius: i._id === picked ? 13 : 10, color: "#14262b", weight: 2, fillColor: "#f2a93b", fillOpacity: 1,
+        bubblingMouseEvents: false, // so picking a listing doesn't also move "you are here"
       })
         .bindTooltip(`${i.title}, ${i.servings} servings`)
         .on("click", () => onPick(i._id))
         .addTo(layer.current);
     });
-  }, [center, items, picked, onPick]);
+  }, [center, accuracy, items, picked, onPick]);
 
   return <div ref={el} className="map" role="region" aria-label="Map of available food" />;
 }
 
 export default function Ngo({ live }) {
   const [center, setCenter] = useState(HYDERABAD);
+  const [accuracy, setAccuracy] = useState(null); // metres, only known for device readings
   const [km, setKm] = useState(10);
   const [nearby, setNearby] = useState([]);
   const [mine, setMine] = useState([]);
@@ -69,11 +82,33 @@ export default function Ngo({ live }) {
   useEffect(() => { load(); }, [load, live]);
 
   function useMyLocation() {
-    navigator.geolocation?.getCurrentPosition(
-      (p) => setCenter([p.coords.latitude, p.coords.longitude]),
-      () => setMsg({ ok: false, text: "Could not read your location, so the map stays on Hyderabad." })
+    if (!navigator.geolocation) {
+      setMsg({ ok: false, text: "This browser cannot read your location. Click the map to place yourself." });
+      return;
+    }
+    setMsg({ ok: true, text: "Finding your location..." });
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        setCenter([p.coords.latitude, p.coords.longitude]);
+        setAccuracy(p.coords.accuracy);
+        const m = Math.round(p.coords.accuracy);
+        setMsg({
+          ok: true,
+          text: m > 300
+            ? `Location found, but only accurate to about ${m} m. For an exact spot, click the map where you are.`
+            : `Location found, accurate to about ${m} m. You can also click the map to move the dot.`,
+        });
+      },
+      () => setMsg({ ok: false, text: "Could not read your location. Allow location access, or click the map to place yourself." }),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
     );
   }
+
+  const placeOnMap = useCallback((point) => {
+    setCenter(point);
+    setAccuracy(null);
+    setMsg({ ok: true, text: "Location set from the map." });
+  }, []);
 
   async function claim(id) {
     setMsg(null);
@@ -98,7 +133,9 @@ export default function Ngo({ live }) {
             </select>
           </label>
         </div>
-        <MapView center={center} items={nearby} picked={picked} onPick={onPick} />
+        <p className="hint">Tip: click the map to place the dark dot exactly where you are.</p>
+        <MapView center={center} accuracy={accuracy} items={nearby} picked={picked}
+          onPick={onPick} onMapClick={placeOnMap} />
         {msg && <p className={msg.ok ? "msg" : "msg err"} role="alert">{msg.text}</p>}
         {!nearby.length && <p className="hint">No food is available in this range right now. New posts show up here automatically.</p>}
         {nearby.map((l) => (
